@@ -14,14 +14,18 @@ import { hojeBrasilia } from '../regras/datas'
 import { avaliarPreventiva, INTERVALO_PADRAO_KM, previsaoPreventiva, type ResultadoPreventiva } from '../regras/preventiva'
 import { horasEmAberto, prazoSla, statusSla, type StatusSla } from '../regras/sla'
 import { diasEntre, statusTroca, type StatusTroca } from '../regras/troca'
+import { filtrarPicos, normalizarLeituras, resolverKm, type DivergenciaKm, type LeituraKm, type OrigemKm, type QuedaKm } from '../regras/km'
 
 /* ------------------------------------------------------------------ telemetria */
 
 export interface ResumoTelemetria {
+  /** último odômetro válido pela data (sem ajuste nem correção manual) */
   kmAtual: number | null
   ultimoReport: string | null
   mediaKmDia30: number | null
   linhas: LinhaTelemetria[]
+  /** leituras válidas (odômetro > 0), ordenadas por data */
+  leituras: LeituraKm[]
 }
 
 export function resumirTelemetria(telemetria: Map<string, LinhaTelemetria[]>, hoje: Date): Map<string, ResumoTelemetria> {
@@ -30,11 +34,14 @@ export function resumirTelemetria(telemetria: Map<string, LinhaTelemetria[]>, ho
   const km30 = new Map<string, number>()
   for (const linhas of telemetria.values()) {
     for (const l of linhas) {
-      const r = porPlaca.get(l.placa) ?? { kmAtual: null, ultimoReport: null, mediaKmDia30: null, linhas: [] }
+      const r = porPlaca.get(l.placa) ?? { kmAtual: null, ultimoReport: null, mediaKmDia30: null, linhas: [], leituras: [] }
       r.linhas.push(l)
-      if (l.odometro_final !== null) {
-        if (r.kmAtual === null || l.odometro_final > r.kmAtual) r.kmAtual = l.odometro_final
-        if (r.ultimoReport === null || l.data > r.ultimoReport) r.ultimoReport = l.data
+      if (l.odometro_final !== null && l.odometro_final > 0) {
+        r.leituras.push({ data: l.data, inicial: l.odometro_inicial, final: l.odometro_final })
+        if (r.ultimoReport === null || l.data > r.ultimoReport) {
+          r.ultimoReport = l.data
+          r.kmAtual = l.odometro_final
+        }
       }
       if (l.data >= limite30) km30.set(l.placa, (km30.get(l.placa) ?? 0) + l.km_percorridos)
       porPlaca.set(l.placa, r)
@@ -42,10 +49,15 @@ export function resumirTelemetria(telemetria: Map<string, LinhaTelemetria[]>, ho
   }
   for (const [placa, r] of porPlaca) {
     r.linhas.sort((a, b) => a.data.localeCompare(b.data))
+    r.leituras.sort((a, b) => a.data.localeCompare(b.data))
     const total = km30.get(placa)
     r.mediaKmDia30 = total !== undefined && total > 0 ? total / 30 : null
   }
   return porPlaca
+}
+
+function formatarDataCurta(data: string): string {
+  return `${data.slice(8, 10)}/${data.slice(5, 7)}`
 }
 
 /* ------------------------------------------------------------------ contexto */
@@ -118,6 +130,15 @@ export interface VeiculoDerivado {
   diasSemCarro: number | null
   semSinal: boolean
   diasSemReport: number | null
+  /** de onde veio o KM atual */
+  kmOrigem: OrigemKm | 'os'
+  /** data a que o KM atual se refere */
+  kmDataReferencia: string | null
+  /** última leitura do rastreador (com ajuste) e sem ajuste */
+  kmRastreador: number | null
+  kmRastreadorBruto: number | null
+  kmDivergencia: DivergenciaKm | null
+  kmQueda: QuedaKm | null
 }
 
 export function derivarVeiculos(ctx: Contexto): VeiculoDerivado[] {
@@ -141,7 +162,14 @@ export function derivarVeiculos(ctx: Contexto): VeiculoDerivado[] {
   return ctx.veiculos.map((registro) => {
     const v = registro.dados
     const tel = ctx.telemetria.get(v.placa)
-    const kmAtual = tel?.kmAtual ?? kmPorOs.get(v.placa) ?? null
+    const km = resolverKm({
+      leituras: tel?.leituras ?? [],
+      correcao: v.km_correcao_valor !== null && v.km_correcao_valor !== undefined && v.km_correcao_data ? { km: v.km_correcao_valor, data: v.km_correcao_data } : null,
+      ajuste: v.km_ajuste_rastreador !== null && v.km_ajuste_rastreador !== undefined && v.km_ajuste_desde ? { valor: v.km_ajuste_rastreador, desde: v.km_ajuste_desde } : null,
+      limite: ctx.config.km_limite_divergencia,
+    })
+    const kmOs = kmPorOs.get(v.placa) ?? null
+    const kmAtual = km.km ?? kmOs
     const diasAtivo = v.data_mobilizacao ? diasEntre(v.data_mobilizacao, new Date(hoje.getTime() - 3 * 3_600_000)) : null
     const intervalo = (v.modelo_id ? modelos.get(v.modelo_id)?.intervalo_preventiva_km : undefined) ?? INTERVALO_PADRAO_KM
     const preventiva = avaliarPreventiva(kmAtual, v.km_ultima_preventiva, intervalo, ctx.config.preventiva_margem_atencao_km)
@@ -168,6 +196,12 @@ export function derivarVeiculos(ctx: Contexto): VeiculoDerivado[] {
       diasSemCarro,
       semSinal,
       diasSemReport,
+      kmOrigem: km.km !== null ? km.origem : kmOs !== null ? 'os' : 'nenhuma',
+      kmDataReferencia: km.km !== null ? km.dataReferencia : null,
+      kmRastreador: km.kmRastreador,
+      kmRastreadorBruto: km.kmRastreadorBruto,
+      kmDivergencia: km.divergencia,
+      kmQueda: km.queda,
     }
   })
 }
@@ -435,6 +469,26 @@ export function calcularAlertas(ctx: Contexto, derivados: VeiculoDerivado[], pro
         link: `/veiculos/${v.placa}`,
       })
     }
+    if (d.kmDivergencia) {
+      alertas.push({
+        ...base,
+        id: `kmdiv-${v.placa}-${d.kmDivergencia.dataRastreador}`,
+        nivel: 'atencao',
+        titulo: `KM do rastreador difere da correção manual · ${v.placa}`,
+        detalhe: `Correção de ${formatarDataCurta(d.kmDivergencia.dataCorrecao)}: ${d.kmDivergencia.correcao.toLocaleString('pt-BR')} km · rastreador: ${d.kmDivergencia.rastreador.toLocaleString('pt-BR')} km`,
+        link: `/veiculos/${v.placa}`,
+      })
+    }
+    if (d.kmQueda) {
+      alertas.push({
+        ...base,
+        id: `kmqueda-${v.placa}-${d.kmQueda.data}`,
+        nivel: 'atencao',
+        titulo: `Odômetro caiu · ${v.placa}`,
+        detalhe: `De ${d.kmQueda.de.toLocaleString('pt-BR')} km (${formatarDataCurta(d.kmQueda.dataAnterior)}) para ${d.kmQueda.para.toLocaleString('pt-BR')} km (${formatarDataCurta(d.kmQueda.data)})`,
+        link: `/veiculos/${v.placa}`,
+      })
+    }
     if (d.semSinal) {
       alertas.push({
         ...base,
@@ -503,18 +557,28 @@ export function historicoTrimestral(ctx: Contexto, ano: number, tipo: 'todos' | 
 }
 
 /** KM mensal por placa (substitui a aba ACUMUL KM-MÊS). */
-export function kmMensal(telemetria: Map<string, LinhaTelemetria[]>): { placa: string; mes: string; km: number; inicio: number | null; fim: number | null; ociosoSeg: number }[] {
-  const mapa = new Map<string, { placa: string; mes: string; km: number; inicio: number | null; fim: number | null; ociosoSeg: number }>()
+export function kmMensal(
+  telemetria: Map<string, LinhaTelemetria[]>,
+  limite = 500,
+): { placa: string; mes: string; km: number; inicio: number | null; fim: number | null; ociosoSeg: number }[] {
+  const mapa = new Map<string, { placa: string; mes: string; km: number; inicio: number | null; fim: number | null; ociosoSeg: number; leituras: LeituraKm[] }>()
   for (const [mes, linhas] of telemetria) {
     for (const l of linhas) {
       const chave = `${l.placa}|${mes}`
-      const r = mapa.get(chave) ?? { placa: l.placa, mes, km: 0, inicio: null, fim: null, ociosoSeg: 0 }
+      const r = mapa.get(chave) ?? { placa: l.placa, mes, km: 0, inicio: null, fim: null, ociosoSeg: 0, leituras: [] }
       r.km += l.km_percorridos
-      if (l.odometro_inicial !== null && (r.inicio === null || l.odometro_inicial < r.inicio)) r.inicio = l.odometro_inicial
-      if (l.odometro_final !== null && (r.fim === null || l.odometro_final > r.fim)) r.fim = l.odometro_final
+      if (l.odometro_final !== null && l.odometro_final > 0) r.leituras.push({ data: l.data, inicial: l.odometro_inicial, final: l.odometro_final })
       r.ociosoSeg += l.segundos_parado_motor_ligado ?? 0
       mapa.set(chave, r)
     }
   }
-  return [...mapa.values()].sort((a, b) => (a.mes === b.mes ? a.placa.localeCompare(b.placa) : b.mes.localeCompare(a.mes)))
+  // odômetro de início e fim do mês: primeira e última leitura válida pela data, sem picos isolados do rastreador
+  return [...mapa.values()]
+    .map(({ leituras, ...r }) => {
+      const { validas } = filtrarPicos(normalizarLeituras(leituras), limite)
+      const primeira = validas[0]
+      const ultima = validas.at(-1)
+      return { ...r, inicio: primeira ? (primeira.inicial ?? primeira.final) : null, fim: ultima?.final ?? null }
+    })
+    .sort((a, b) => (a.mes === b.mes ? a.placa.localeCompare(b.placa) : b.mes.localeCompare(a.mes)))
 }

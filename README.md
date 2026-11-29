@@ -120,7 +120,10 @@ tests/                  unitários, ponta a ponta e planilha FICTÍCIA de teste
 | Preventiva | a cada 10.000 km (Renegade 12.000 km, configurável por modelo), aviso 1.000 km antes |
 | Troca do veículo | “próximo” a partir de 600 dias, “necessária” a partir de 730 dias |
 | Veículo × OS | abrir OS põe o veículo “Em manutenção”; fechar a última OS volta ao status anterior; concluir preventiva grava o KM |
-| KM atual | maior odômetro do rastreador (sem telemetria: maior KM informado em OS) |
+| KM atual | último odômetro válido do rastreador pela data (“-” e 0 = sem report; picos isolados de um dia são ignorados). Sem telemetria: maior KM informado em OS |
+| Correção manual de KM | **Corrigir só agora**: vale até chegar leitura do Sitrack com data mais nova que a correção (reimportar dias antigos não apaga). **Rastreador descalibrado**: guarda a diferença painel − Sitrack e soma em todas as leituras até alguém remover. Motivo obrigatório, tudo no histórico do veículo |
+| Alertas de KM | Sitrack diferente da correção manual, ou odômetro caindo, acima do limite (padrão 500 km, em Configurações) |
+| Importar KM | Telemetria / KM → Importar KM (Sitrack): arquivo do Sitrack direto ou a planilha modelo (botão “Baixar planilha modelo”). Mesmo dia reimportado substitui, não duplica; a tela mostra de qual data exportar |
 
 ### Segurança e LGPD
 - Nenhum dado, segredo ou token no código. Nada é enviado à internet.

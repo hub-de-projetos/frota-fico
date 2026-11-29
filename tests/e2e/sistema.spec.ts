@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { abrirDemonstracao, ROTAS, semViolacoesAxe, vigiarConsole } from './apoio'
 import { gerarPlanilhaFicticia, SENHA_FICTICIA } from '../fixtures/gerar-planilha'
+import { gerarXlsx, lerXlsx } from '../../src/lib/importacao/xlsx'
+import { COLUNAS_SITRACK } from '../../src/lib/importacao/telemetria'
 
 test('tela inicial: sem suporte a pastas mostra o aviso de Chrome/Edge', async ({ page }) => {
   await page.addInitScript(() => {
@@ -186,4 +188,69 @@ test('perfil gerente não vê botões de edição; reconstruir índices e backup
   await expect(page.getByRole('button', { name: 'Nova OS' })).toHaveCount(0)
   await page.goto('./#/configuracoes')
   await expect(page.getByRole('tab', { name: 'Usuários' })).toHaveCount(0)
+})
+
+test('KM: correção manual, planilha modelo, importação que respeita a correção e ajuste do rastreador', async ({ page }, info) => {
+  test.setTimeout(180_000)
+  const erros = vigiarConsole(page)
+  await abrirDemonstracao(page)
+
+  // um veículo ativo da demonstração
+  await page.goto('./#/veiculos')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  await expect(page).toHaveURL(/#\/veiculos\/[A-Z0-9]{7}$/)
+  const placa = page.url().split('/').pop()!
+
+  // 1. correção manual pontual
+  await page.getByRole('button', { name: 'Corrigir KM' }).click()
+  const modal = page.getByRole('dialog')
+  await expect(modal.getByRole('heading', { name: `Corrigir KM · ${placa}` })).toBeVisible()
+  await semViolacoesAxe(page, 'modal corrigir KM')
+  await modal.getByLabel(/KM correto/).fill('123456')
+  await modal.getByRole('button', { name: 'Salvar correção' }).click()
+  await expect(modal.getByText('Informe o motivo (mínimo 3 caracteres)')).toBeVisible()
+  await modal.getByLabel(/Motivo/).fill('Sitrack mandou errado, conferido no painel')
+  await modal.getByRole('button', { name: 'Salvar correção' }).click()
+  await expect(modal).toBeHidden()
+  await expect(page.getByText('123.456 km').first()).toBeVisible()
+  await expect(page.getByText(/Correção manual de .* vale até chegar leitura mais nova do Sitrack/)).toBeVisible()
+
+  // 2. planilha modelo
+  await page.goto('./#/telemetria')
+  await page.getByRole('tab', { name: 'Importar KM (Sitrack)' }).click()
+  await expect(page.getByText(/Dados do rastreador até/)).toBeVisible()
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Baixar planilha modelo' }).click()])
+  expect(download.suggestedFilename()).toBe('modelo-km-atual.xlsx')
+  const abasModelo = lerXlsx(new Uint8Array(readFileSync((await download.path())!)))
+  expect(abasModelo.map((a) => a.nome)).toEqual(['KM Atual', 'Instruções'])
+
+  // 3. modelo preenchido com leitura de ontem: a correção de hoje continua valendo
+  const ontem = new Date(Date.now() - 27 * 3_600_000).toISOString().slice(0, 10)
+  const pasta = join(tmpdir(), `frota-fico-e2e-km-${info.workerIndex}`)
+  mkdirSync(pasta, { recursive: true })
+  const arquivo = join(pasta, 'km-atual-preenchido.xlsx')
+  writeFileSync(arquivo, gerarXlsx([{ nome: 'KM Atual', cabecalho: [...COLUNAS_SITRACK], linhas: [[placa, 'X', 'Automóvel', ontem, 12, 99_987, 99_999, '-', '-', '-']] }]))
+  await page.locator('input[type=file]').setInputFiles(arquivo)
+  await expect(page.getByText(`Correção manual mantida (o arquivo não traz leitura mais nova): ${placa}`)).toBeVisible()
+  await page.getByRole('button', { name: 'Confirmar importação' }).click()
+  await expect(page.getByText(/KM importado/)).toBeVisible()
+
+  await page.goto(`./#/veiculos/${placa}`)
+  await expect(page.getByText('123.456 km').first()).toBeVisible()
+
+  // 4. rastreador descalibrado: guarda a diferença painel − Sitrack
+  await page.getByRole('button', { name: 'Corrigir KM' }).click()
+  await modal.getByLabel(/KM correto/).fill('100500')
+  await modal.getByRole('radio', { name: /O rastreador está descalibrado/ }).check()
+  await expect(modal.getByText(/Diferença que será aplicada: \+501 km/)).toBeVisible()
+  await modal.getByLabel(/Motivo/).fill('rastreador trocado pela locadora')
+  await modal.getByRole('button', { name: 'Salvar correção' }).click()
+  await expect(modal).toBeHidden()
+  await expect(page.getByText('100.500 km').first()).toBeVisible()
+  await expect(page.getByText(/Sitrack \+501 km de ajuste/)).toBeVisible()
+
+  await page.getByRole('tab', { name: 'Histórico' }).click()
+  await expect(page.locator('main ol').getByText('Ajuste do rastreador definido').first()).toBeVisible()
+  await expect(page.locator('main ol').getByText('KM corrigido manualmente').first()).toBeVisible()
+  expect(erros).toEqual([])
 })

@@ -71,6 +71,7 @@ function Parametros() {
         {num('troca_dias_necessaria', 'Troca: "necessária" a partir de (dias)', 'Planilha: 730')}
         {num('telemetria_dias_sem_report_alerta', 'Alerta de rastreador sem sinal (dias)', 'Padrão: 3')}
         {num('reserva_horas_sem_reserva_alerta', 'Alerta de OS sem reserva (horas)', 'Padrão: 24')}
+        {num('km_limite_divergencia', 'KM: alertar diferença acima de (km)', 'Correção manual × Sitrack e queda do odômetro. Padrão: 500')}
       </div>
       <p className="mt-3 text-xs text-texto-2">O intervalo de preventiva de cada modelo fica em Cadastros → Modelos.</p>
       <div className="mt-4 flex justify-end">

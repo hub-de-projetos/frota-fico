@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowLeft, Edit3, PowerOff, RotateCcw, Wrench } from 'lucide-react'
+import { ArrowLeft, Edit3, Gauge, PowerOff, RotateCcw, Wrench } from 'lucide-react'
 import { Abas, AreaTexto, Aviso, Botao, Campo, Cartao, Modal, Pagina, Rotulado, Vazio } from '../componentes/ui'
 import { Tabela } from '../componentes/ui/tabela'
 import { BadgeOS, BadgePreventiva, BadgeReserva, BadgeSla, BadgeTroca, BadgeVeiculo, HistoricoItem, PlacaChip } from '../componentes/dominio'
@@ -9,13 +9,13 @@ import { useDerivados, usePermissoes } from '../estado/derivados'
 import { useSessao } from '../estado/sessao'
 import { avisar } from '../estado/notificacoes'
 import { FormVeiculo } from './VeiculoForm'
-import { derivarOS } from '../lib/calculos'
+import { derivarOS, type VeiculoDerivado } from '../lib/calculos'
 import { NOMES_TIPO_OS } from '../lib/esquemas'
 import { formatarCentavos, formatarData, formatarDataHora, formatarHoras, formatarKm, formatarNumero } from '../lib/regras/formatos'
 import { formatarDuracao } from '../lib/regras/duracao'
 import { hojeBrasilia } from '../lib/regras/datas'
 import { mensagemDeErro } from '../lib/dados/base'
-import { atualizarVeiculo, desmobilizarVeiculo, reativarVeiculo } from '../lib/servicos/operacoes'
+import { atualizarVeiculo, corrigirKm, desmobilizarVeiculo, reativarVeiculo, removerAjusteRastreador, removerCorrecaoKm, type ModoCorrecaoKm } from '../lib/servicos/operacoes'
 
 type Aba = 'resumo' | 'manutencoes' | 'km' | 'reservas' | 'historico'
 const ESTILO_TOOLTIP = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text)', fontSize: 12 }
@@ -28,6 +28,7 @@ export default function VeiculoDetalhe() {
   const [aba, setAba] = useState<Aba>('resumo')
   const [editar, setEditar] = useState(false)
   const [desmob, setDesmob] = useState(false)
+  const [corrigir, setCorrigir] = useState<ModoCorrecaoKm | null>(null)
   const d = porPlaca.get(placa)
 
   const ordens = useMemo(
@@ -100,6 +101,7 @@ export default function VeiculoDetalhe() {
           </Aviso>
         </div>
       )}
+      <AvisosKm d={d} podeEditar={podeEditar} aoCorrigir={setCorrigir} />
       <Abas<Aba>
         ativa={aba}
         aoMudar={setAba}
@@ -145,7 +147,15 @@ export default function VeiculoDetalhe() {
               <Rotulado rotulo="Categoria">{ctx.nome('categorias', v.categoria_id)}</Rotulado>
               <Rotulado rotulo="Combustível">{ctx.nome('combustiveis', v.combustivel_id)}</Rotulado>
               <Rotulado rotulo="Tipo de cartão">{ctx.nome('tipos-cartao', v.tipo_cartao_id)}</Rotulado>
-              <Rotulado rotulo="KM atual">{formatarKm(d.kmAtual)}</Rotulado>
+              <Rotulado rotulo="KM atual">
+                <span className="num">{formatarKm(d.kmAtual)}</span>
+                <span className="block text-xs text-texto-2">{origemKm(d)}</span>
+                {podeEditar && (
+                  <button type="button" className="mt-1 inline-flex min-h-6 items-center gap-1 rounded text-xs font-medium text-primaria hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaria" onClick={() => setCorrigir('pontual')}>
+                    <Gauge className="size-3.5" aria-hidden /> Corrigir KM
+                  </button>
+                )}
+              </Rotulado>
               <Rotulado rotulo="Última preventiva">
                 {formatarKm(v.km_ultima_preventiva)} {v.data_ultima_preventiva && <span className="text-texto-2">em {formatarData(v.data_ultima_preventiva)}</span>}
               </Rotulado>
@@ -214,6 +224,7 @@ export default function VeiculoDetalhe() {
 
       <FormVeiculo placa={placa} aberto={editar} aoFechar={() => setEditar(false)} />
       <ModalDesmobilizar placa={placa} aberto={desmob} aoFechar={() => setDesmob(false)} />
+      {corrigir && <ModalCorrigirKm d={d} modoInicial={corrigir} aoFechar={() => setCorrigir(null)} />}
     </Pagina>
   )
 }
@@ -414,3 +425,243 @@ function BotaoReativar({ placa }: { placa: string }) {
     </Botao>
   )
 }
+
+/* ------------------------------------------------------------------ KM: origem, avisos e correção manual */
+
+function formatarDiferenca(km: number): string {
+  return `${km > 0 ? '+' : km < 0 ? '−' : ''}${formatarKm(Math.abs(km))}`
+}
+
+function origemKm(d: VeiculoDerivado): string {
+  const v = d.registro.dados
+  const ha = d.diasSemReport !== null && d.diasSemReport > 1 ? ` (há ${d.diasSemReport} dias)` : ''
+  switch (d.kmOrigem) {
+    case 'manual':
+      return `Correção manual de ${formatarData(d.kmDataReferencia)} · vale até chegar leitura mais nova do Sitrack`
+    case 'rastreador_ajustado':
+      return `Sitrack ${formatarDiferenca(v.km_ajuste_rastreador ?? 0)} de ajuste · report de ${formatarData(d.kmDataReferencia)}${ha}`
+    case 'rastreador':
+      return `Sitrack · report de ${formatarData(d.kmDataReferencia)}${ha}`
+    case 'os':
+      return 'KM de entrada da última OS (sem dados do rastreador)'
+    default:
+      return 'Sem KM informado'
+  }
+}
+
+function AvisosKm({ d, podeEditar, aoCorrigir }: { d: VeiculoDerivado; podeEditar: boolean; aoCorrigir: (modo: ModoCorrecaoKm) => void }) {
+  const base = useSessao((s) => s.base)
+  const [ocupado, setOcupado] = useState(false)
+  const placa = d.registro.dados.placa
+  const executar = async (acao: () => Promise<void>, sucesso: string) => {
+    setOcupado(true)
+    try {
+      await acao()
+      avisar.sucesso(sucesso)
+    } catch (e) {
+      avisar.erro(mensagemDeErro(e))
+    } finally {
+      setOcupado(false)
+    }
+  }
+  if (!d.kmDivergencia && !d.kmQueda) return null
+  return (
+    <div className="mb-4 space-y-2">
+      {d.kmDivergencia && (
+        <Aviso tom="alerta">
+          <p>
+            O Sitrack informou <strong className="num">{formatarKm(d.kmDivergencia.rastreador)}</strong> em {formatarData(d.kmDivergencia.dataRastreador)}, diferente da correção manual de{' '}
+            <strong className="num">{formatarKm(d.kmDivergencia.correcao)}</strong> ({formatarData(d.kmDivergencia.dataCorrecao)}). O KM atual está usando o Sitrack.
+          </p>
+          {podeEditar && base && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Botao tamanho="sm" carregando={ocupado} onClick={() => void executar(() => removerCorrecaoKm(base, placa, 'KM do Sitrack aceito após divergência com a correção manual'), 'KM do Sitrack aceito')}>
+                Aceitar KM do Sitrack
+              </Botao>
+              <Botao tamanho="sm" onClick={() => aoCorrigir('calibracao')}>Rastreador descalibrado…</Botao>
+            </div>
+          )}
+        </Aviso>
+      )}
+      {d.kmQueda && (
+        <Aviso tom="alerta">
+          <p>
+            O odômetro caiu de <strong className="num">{formatarKm(d.kmQueda.de)}</strong> ({formatarData(d.kmQueda.dataAnterior)}) para <strong className="num">{formatarKm(d.kmQueda.para)}</strong> ({formatarData(d.kmQueda.data)}). Pode ser troca de rastreador ou leitura errada.
+          </p>
+          {podeEditar && base && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Botao
+                tamanho="sm"
+                carregando={ocupado}
+                onClick={() => {
+                  const queda = d.kmQueda
+                  if (!queda) return
+                  void executar(() => corrigirKm(base, placa, { km: queda.para, data: queda.data, modo: 'pontual', motivo: 'Confirmado: o KM novo do Sitrack está certo' }), 'KM confirmado')
+                }}
+              >
+                O valor novo está certo
+              </Botao>
+              <Botao tamanho="sm" onClick={() => aoCorrigir('pontual')}>Corrigir KM…</Botao>
+            </div>
+          )}
+        </Aviso>
+      )}
+    </div>
+  )
+}
+
+function ModalCorrigirKm({ d, modoInicial, aoFechar }: { d: VeiculoDerivado; modoInicial: ModoCorrecaoKm; aoFechar: () => void }) {
+  const base = useSessao((s) => s.base)
+  const v = d.registro.dados
+  const hoje = hojeBrasilia()
+  const [km, setKm] = useState(d.kmAtual !== null ? String(d.kmAtual) : '')
+  const [data, setData] = useState(hoje)
+  const [modo, setModo] = useState<ModoCorrecaoKm>(d.kmRastreadorBruto === null ? 'pontual' : modoInicial)
+  const [motivo, setMotivo] = useState('')
+  const [erros, setErros] = useState<Record<string, string>>({})
+  const [ocupado, setOcupado] = useState(false)
+
+  const kmNumero = /^\d+$/.test(km.trim()) ? Number(km.trim()) : null
+  const diferenca = modo === 'calibracao' && kmNumero !== null && d.kmRastreadorBruto !== null ? kmNumero - d.kmRastreadorBruto : null
+  const correcaoAtiva = v.km_correcao_valor !== null && v.km_correcao_valor !== undefined
+  const ajusteAtivo = v.km_ajuste_rastreador !== null && v.km_ajuste_rastreador !== undefined
+
+  const executar = async (acao: () => Promise<void>, sucesso: string) => {
+    if (!base) return
+    setErros({})
+    setOcupado(true)
+    try {
+      await acao()
+      avisar.sucesso(sucesso)
+      aoFechar()
+    } catch (e) {
+      const campos = (e as { campos?: Record<string, string> }).campos
+      if (campos) setErros(campos)
+      else setErros({ geral: mensagemDeErro(e) })
+    } finally {
+      setOcupado(false)
+    }
+  }
+  const exigirMotivo = (): boolean => {
+    if (motivo.trim().length >= 3) return true
+    setErros({ motivo: 'Informe o motivo (mínimo 3 caracteres)' })
+    return false
+  }
+
+  return (
+    <Modal
+      aberto
+      aoFechar={aoFechar}
+      titulo={`Corrigir KM · ${v.placa}`}
+      largura="md"
+      rodape={
+        <>
+          <Botao onClick={aoFechar}>Cancelar</Botao>
+          <Botao
+            variante="primario"
+            carregando={ocupado}
+            onClick={() => {
+              if (!base) return
+              if (kmNumero === null) return setErros({ km: 'Informe o KM em números inteiros, sem pontos' })
+              void executar(
+                () => corrigirKm(base, v.placa, { km: kmNumero, data, modo, motivo }),
+                modo === 'calibracao' ? 'Ajuste do rastreador salvo' : 'KM corrigido',
+              )
+            }}
+          >
+            Salvar correção
+          </Botao>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid gap-2 rounded-cartao bg-superficie-2 p-3 text-sm sm:grid-cols-2">
+          <p>
+            <span className="block text-xs text-texto-2">KM atual</span>
+            <span className="num font-semibold">{formatarKm(d.kmAtual)}</span>
+            <span className="block text-xs text-texto-2">{origemKm(d)}</span>
+          </p>
+          <p>
+            <span className="block text-xs text-texto-2">Última leitura do Sitrack</span>
+            {d.kmRastreadorBruto !== null ? (
+              <>
+                <span className="num font-semibold">{formatarKm(d.kmRastreadorBruto)}</span>
+                <span className="block text-xs text-texto-2">em {formatarData(d.ultimoReport)}{ajusteAtivo ? ' · sem o ajuste' : ''}</span>
+              </>
+            ) : (
+              <span className="text-texto-2">Nenhuma</span>
+            )}
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Campo
+            rotulo="KM correto (painel do veículo)"
+            inputMode="numeric"
+            autoComplete="off"
+            value={km}
+            onChange={(e) => setKm(e.target.value.replace(/[^0-9]/g, ''))}
+            erro={erros.km}
+            obrigatorio
+          />
+          <Campo rotulo="Data da leitura no painel" type="date" max={hoje} value={data} onChange={(e) => setData(e.target.value)} erro={erros.data} obrigatorio />
+        </div>
+
+        <fieldset className="space-y-2">
+          <legend className="mb-1 text-[13px] font-medium text-texto">Como aplicar</legend>
+          <label className="flex cursor-pointer gap-3 rounded-cartao border border-borda p-3 has-[:checked]:border-primaria has-[:checked]:bg-primaria-suave">
+            <input type="radio" name="modo-km" className="mt-1 accent-[var(--primary)]" checked={modo === 'pontual'} onChange={() => setModo('pontual')} />
+            <span>
+              <span className="block text-sm font-medium">Corrigir só agora</span>
+              <span className="block text-xs text-texto-2">Vale até o Sitrack mandar uma leitura com data mais nova que a desta correção. Reimportar dias antigos não apaga.</span>
+            </span>
+          </label>
+          <label className={`flex gap-3 rounded-cartao border border-borda p-3 has-[:checked]:border-primaria has-[:checked]:bg-primaria-suave ${d.kmRastreadorBruto === null ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}>
+            <input type="radio" name="modo-km" className="mt-1 accent-[var(--primary)]" checked={modo === 'calibracao'} disabled={d.kmRastreadorBruto === null} onChange={() => setModo('calibracao')} />
+            <span>
+              <span className="block text-sm font-medium">O rastreador está descalibrado</span>
+              <span className="block text-xs text-texto-2">
+                {d.kmRastreadorBruto === null
+                  ? 'Precisa de pelo menos uma leitura do Sitrack para calcular a diferença.'
+                  : 'Guarda a diferença entre o painel e o Sitrack e soma em todas as próximas importações, até alguém remover.'}
+              </span>
+              {diferenca !== null && (
+                <span className="mt-1 block text-xs font-semibold">Diferença que será aplicada: <span className="num">{formatarDiferenca(diferenca)}</span></span>
+              )}
+            </span>
+          </label>
+        </fieldset>
+
+        <AreaTexto rotulo="Motivo" value={motivo} onChange={(e) => setMotivo(e.target.value)} erro={erros.motivo} ajuda="Fica registrado no histórico do veículo." obrigatorio />
+        {erros.geral && <Aviso tom="perigo">{erros.geral}</Aviso>}
+
+        {(correcaoAtiva || ajusteAtivo) && (
+          <div className="space-y-2 border-t border-borda pt-3">
+            {correcaoAtiva && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span>
+                  Correção manual ativa: <strong className="num">{formatarKm(v.km_correcao_valor ?? null)}</strong> em {formatarData(v.km_correcao_data ?? null)}
+                </span>
+                <Botao tamanho="sm" variante="fantasma" carregando={ocupado} onClick={() => base && exigirMotivo() && void executar(() => removerCorrecaoKm(base, v.placa, motivo), 'Correção removida: vale o Sitrack')}>
+                  Remover correção
+                </Botao>
+              </div>
+            )}
+            {ajusteAtivo && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span>
+                  Ajuste do rastreador: <strong className="num">{formatarDiferenca(v.km_ajuste_rastreador ?? 0)}</strong> desde {formatarData(v.km_ajuste_desde ?? null)}
+                </span>
+                <Botao tamanho="sm" variante="fantasma" carregando={ocupado} onClick={() => base && exigirMotivo() && void executar(() => removerAjusteRastreador(base, v.placa, motivo), 'Ajuste removido')}>
+                  Remover ajuste
+                </Botao>
+              </div>
+            )}
+            <p className="text-xs text-texto-2">Para remover, preencha o motivo acima.</p>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+

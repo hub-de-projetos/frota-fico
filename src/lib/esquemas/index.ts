@@ -120,6 +120,8 @@ export const zConfiguracoes = z.object({
   troca_dias_necessaria: z.number().int().min(1).max(3650),
   telemetria_dias_sem_report_alerta: z.number().int().min(1).max(60),
   reserva_horas_sem_reserva_alerta: z.number().int().min(1).max(720),
+  /** diferença de KM (correção manual × rastreador, ou queda do odômetro) que vira alerta */
+  km_limite_divergencia: z.number().int().min(10).max(100000).default(500),
 })
 export type Configuracoes = z.infer<typeof zConfiguracoes>
 
@@ -132,6 +134,7 @@ export const CONFIGURACOES_PADRAO: Configuracoes = {
   troca_dias_necessaria: 730,
   telemetria_dias_sem_report_alerta: 3,
   reserva_horas_sem_reserva_alerta: 24,
+  km_limite_divergencia: 500,
 }
 
 /* ---------------------------------------------------------------- veículo */
@@ -181,6 +184,20 @@ export const zVeiculo = z
     valor_mensal_centavos: zInteiroNaoNeg.nullable(),
     reserva_situacao: z.enum(['veiculo_temporario', 'reserva_indisponivel']).nullable(),
     observacoes: zTextoLongo,
+    /** correção manual pontual do KM: vale até chegar leitura do rastreador mais nova que a data */
+    km_correcao_valor: zInteiroNaoNeg.nullable().optional(),
+    km_correcao_data: zData.nullable().optional(),
+    /** rastreador descalibrado: diferença painel − rastreador somada a toda leitura (pode ser negativa) */
+    km_ajuste_rastreador: z.number().int().min(-2_000_000).max(2_000_000).nullable().optional(),
+    km_ajuste_desde: zData.nullable().optional(),
+  })
+  .refine((v) => (v.km_correcao_valor ?? null) === null || !!v.km_correcao_data, {
+    message: 'A correção de KM precisa de data',
+    path: ['km_correcao_data'],
+  })
+  .refine((v) => (v.km_ajuste_rastreador ?? null) === null || !!v.km_ajuste_desde, {
+    message: 'O ajuste do rastreador precisa de data',
+    path: ['km_ajuste_desde'],
   })
   .refine((v) => !v.data_desmobilizacao || !v.data_mobilizacao || v.data_desmobilizacao >= v.data_mobilizacao, {
     message: 'A desmobilização não pode ser antes da mobilização',
@@ -321,7 +338,7 @@ export const ENTIDADES = ['inventario', 'manutencao', 'reservas'] as const
 export type Entidade = (typeof ENTIDADES)[number]
 
 export const ACOES: Record<Entidade, readonly string[]> = {
-  inventario: ['criado', 'alterado', 'status_alterado', 'fiscal_alterado', 'preventiva_registrada', 'desmobilizado', 'reativado', 'importado', 'resolucao_conflito'],
+  inventario: ['criado', 'alterado', 'status_alterado', 'fiscal_alterado', 'preventiva_registrada', 'km_corrigido', 'km_correcao_removida', 'km_ajuste_rastreador', 'km_ajuste_removido', 'desmobilizado', 'reativado', 'importado', 'resolucao_conflito'],
   manutencao: ['criada', 'alterada', 'status_alterado', 'comentario', 'anexo_adicionado', 'anexo_removido', 'reserva_vinculada', 'reserva_encerrada', 'cancelada', 'importada', 'resolucao_conflito'],
   reservas: ['criada', 'entregue', 'devolvida', 'alterada', 'cancelada', 'importada', 'resolucao_conflito'],
 }
