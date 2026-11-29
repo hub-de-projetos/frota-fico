@@ -103,6 +103,113 @@ export async function reativarVeiculo(base: BaseDados, placa: string, motivo: st
   )
 }
 
+/* ================================================================== KM: correção manual e ajuste do rastreador */
+
+export type ModoCorrecaoKm = 'pontual' | 'calibracao'
+
+const KM_MAXIMO = 2_000_000
+
+/** Última leitura válida do rastreador para a placa (odômetro > 0), sem ajuste. */
+export function ultimaLeituraRastreador(base: BaseDados, placa: string): { data: string; km: number } | null {
+  let ultima: { data: string; km: number } | null = null
+  for (const linhas of base.telemetria.values()) {
+    for (const l of linhas) {
+      if (l.placa !== placa || l.odometro_final === null || l.odometro_final <= 0) continue
+      if (!ultima || l.data > ultima.data) ultima = { data: l.data, km: l.odometro_final }
+    }
+  }
+  return ultima
+}
+
+function registroParaKm(base: BaseDados, placa: string): Registro<Veiculo> {
+  const registro = base.veiculos.get(placa)
+  if (!registro) throw new Error('Veículo não encontrado')
+  if (registro.dados.status === 'desmobilizado') throw new Error('Veículo desmobilizado é somente leitura. Reative-o antes de corrigir o KM.')
+  return registro
+}
+
+function validarMotivo(motivo: string): string {
+  const m = motivo.trim()
+  if (m.length < 3) throw new ErroValidacao('Informe o motivo', { motivo: 'Informe o motivo (mínimo 3 caracteres)' })
+  return m
+}
+
+/**
+ * Corrige o KM atual na mão.
+ * - pontual: vale até o rastreador mandar uma leitura com data MAIS NOVA que `data`.
+ * - calibracao: rastreador descalibrado. Guarda a diferença (km − última leitura do rastreador)
+ *   e soma em todas as leituras, inclusive nas próximas importações, até alguém remover.
+ */
+export async function corrigirKm(
+  base: BaseDados,
+  placa: string,
+  entrada: { km: number; data: string; modo: ModoCorrecaoKm; motivo: string },
+): Promise<void> {
+  const registro = registroParaKm(base, placa)
+  const motivo = validarMotivo(entrada.motivo)
+  if (!Number.isInteger(entrada.km) || entrada.km < 0 || entrada.km > KM_MAXIMO) {
+    throw new ErroValidacao('KM inválido', { km: `Informe um número inteiro entre 0 e ${KM_MAXIMO.toLocaleString('pt-BR')}` })
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entrada.data) || Number.isNaN(Date.parse(`${entrada.data}T12:00:00Z`))) {
+    throw new ErroValidacao('Data inválida', { data: 'Informe a data da leitura' })
+  }
+  if (entrada.data > hojeBrasilia(base.agora())) throw new ErroValidacao('Data no futuro', { data: 'A data não pode ser no futuro' })
+
+  if (entrada.modo === 'pontual') {
+    await base.registrar(
+      'inventario',
+      placa,
+      'km_corrigido',
+      { ...registro.dados, km_correcao_valor: entrada.km, km_correcao_data: entrada.data },
+      { esperadoEventoId: registro.meta.ultimo_evento_id, motivo },
+    )
+    return
+  }
+
+  const leitura = ultimaLeituraRastreador(base, placa)
+  if (!leitura) throw new Error('Sem leitura do rastreador para comparar. Use "Corrigir só agora".')
+  await base.registrar(
+    'inventario',
+    placa,
+    'km_ajuste_rastreador',
+    {
+      ...registro.dados,
+      km_ajuste_rastreador: entrada.km - leitura.km,
+      km_ajuste_desde: entrada.data,
+      // o ajuste substitui uma correção pontual anterior
+      km_correcao_valor: null,
+      km_correcao_data: null,
+    },
+    { esperadoEventoId: registro.meta.ultimo_evento_id, motivo: `${motivo} (painel ${entrada.km.toLocaleString('pt-BR')} km × rastreador ${leitura.km.toLocaleString('pt-BR')} km em ${leitura.data})` },
+  )
+}
+
+/** Remove a correção pontual: volta a valer a última leitura do rastreador. */
+export async function removerCorrecaoKm(base: BaseDados, placa: string, motivo: string): Promise<void> {
+  const registro = registroParaKm(base, placa)
+  if ((registro.dados.km_correcao_valor ?? null) === null) return
+  await base.registrar(
+    'inventario',
+    placa,
+    'km_correcao_removida',
+    { ...registro.dados, km_correcao_valor: null, km_correcao_data: null },
+    { esperadoEventoId: registro.meta.ultimo_evento_id, motivo: validarMotivo(motivo) },
+  )
+}
+
+/** Remove o ajuste do rastreador: as leituras voltam a valer como vêm. */
+export async function removerAjusteRastreador(base: BaseDados, placa: string, motivo: string): Promise<void> {
+  const registro = registroParaKm(base, placa)
+  if ((registro.dados.km_ajuste_rastreador ?? null) === null) return
+  await base.registrar(
+    'inventario',
+    placa,
+    'km_ajuste_removido',
+    { ...registro.dados, km_ajuste_rastreador: null, km_ajuste_desde: null },
+    { esperadoEventoId: registro.meta.ultimo_evento_id, motivo: validarMotivo(motivo) },
+  )
+}
+
 /* ================================================================== ordens de serviço */
 
 export interface NovaOS {
