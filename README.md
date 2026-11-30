@@ -14,15 +14,16 @@ Sistema web para controlar a frota alugada: inventário, ordens de serviço com 
 Use **Chrome ou Edge no computador**. Em Firefox, Safari ou celular o sistema abre só para **consulta** de um backup (.zip).
 
 ### Primeira vez (administrador)
-1. No SharePoint da equipe (ou OneDrive corporativo), crie uma pasta **vazia** chamada `FROTA-FICO-DADOS` e sincronize no seu computador.
-2. Abra o site e clique em **Criar nova pasta de dados (pasta vazia)**, escolhendo essa pasta.
+1. No SharePoint da gerência, use a pasta **vazia** `FROTA-FICO-DADOS` e clique em **Sincronizar** para ela aparecer no seu computador.
+2. Abra o site → **Conectar à pasta FROTA-FICO-DADOS** → escolha essa pasta → confirme **Preparar pasta** (só acontece uma vez, com a pasta vazia).
 3. Informe seu nome: você vira o primeiro administrador.
 4. Vá em **Importar planilha**, escolha a `Inventário_Manutenção_Reservas_Rev_06.xlsm`, confira a padronização de nomes e clique em **Gravar**.
 5. Em **Configurações → Usuários**, cadastre os fiscais, gestores e gerentes.
 
 ### Demais usuários
 1. Sincronize a mesma pasta `FROTA-FICO-DADOS` no computador.
-2. Abra o site → **Conectar pasta de dados** → escolha a pasta → escolha seu nome.
+2. Abra o site → **Conectar à pasta FROTA-FICO-DADOS** → escolha a pasta → escolha seu nome.
+   O sistema só aceita uma pasta com esse nome; qualquer outra é recusada.
 3. Nas próximas vezes o sistema reabre sozinho (o Chrome pode pedir para confirmar o acesso).
 
 ### Quem pode ver e alterar
