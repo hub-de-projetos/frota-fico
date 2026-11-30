@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { FolderOpen, FolderPlus, FileArchive, PlayCircle, ShieldCheck, UserRound } from 'lucide-react'
+import { FolderOpen, FileArchive, PlayCircle, ShieldCheck, UserRound } from 'lucide-react'
 import { suportaPasta, useSessao } from '../estado/sessao'
 import { Aviso, Botao, Campo, CaixaErro, cx } from '../componentes/ui'
 import { LogoSistema } from '../componentes/dominio'
 import { NOMES_PERFIL, type Usuario } from '../lib/esquemas'
 import { mensagemDeErro } from '../lib/dados/base'
 import { slug } from '../lib/regras/texto'
+import { NOME_PASTA_DADOS } from '../lib/dados/pasta-oficial'
 
 function Moldura({ children }: { children: React.ReactNode }) {
   return (
@@ -29,7 +30,7 @@ function Moldura({ children }: { children: React.ReactNode }) {
 }
 
 export function TelaConectar() {
-  const { conectarPasta, reconectarPastaSalva, abrirDemonstracao, abrirBackupConsulta, retomarSessao, carregando, progresso, erro } = useSessao()
+  const { conectarPasta, reconectarPastaSalva, abrirDemonstracao, abrirBackupConsulta, retomarSessao, confirmarPreparo, cancelarPreparo, pastaParaPreparar, carregando, progresso, erro } = useSessao()
   const [tentouSalva, setTentouSalva] = useState(false)
   const [retomando, setRetomando] = useState(true)
 
@@ -80,30 +81,43 @@ export function TelaConectar() {
           <span className="size-4 animate-spin rounded-full border-2 border-primaria border-t-transparent" aria-hidden />
           {progresso || 'Carregando…'}
         </div>
+      ) : pastaParaPreparar ? (
+        <div className="space-y-3" role="alertdialog" aria-labelledby="preparar-titulo" aria-describedby="preparar-texto">
+          <h2 id="preparar-titulo" className="text-base font-semibold">Preparar a pasta {NOME_PASTA_DADOS}?</h2>
+          <div id="preparar-texto" className="space-y-2 text-sm text-texto-2">
+            <p>A pasta está vazia. O sistema vai criar nela a estrutura de dados (inventário, manutenções, reservas, histórico e backups).</p>
+            <p>
+              Isso é feito <strong className="text-texto">uma única vez</strong>. Confira se é a pasta sincronizada do SharePoint da gerência, e não uma cópia no seu computador.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Botao variante="primario" onClick={() => void confirmarPreparo()}>
+              Preparar pasta
+            </Botao>
+            <Botao onClick={cancelarPreparo}>Cancelar</Botao>
+          </div>
+        </div>
       ) : (
         <div className="grid gap-2">
-          {podeEditar && !tentouSalva && (
-            <Botao
-              variante="primario"
-              icone={<FolderOpen className="size-4" aria-hidden />}
-              onClick={async () => {
-                setTentouSalva(true)
-                const ok = await reconectarPastaSalva()
-                if (!ok) await conectarPasta(false)
-              }}
-            >
-              Conectar pasta de dados
-            </Botao>
-          )}
-          {podeEditar && tentouSalva && (
-            <Botao variante="primario" icone={<FolderOpen className="size-4" aria-hidden />} onClick={() => conectarPasta(false)}>
-              Escolher pasta existente
-            </Botao>
-          )}
           {podeEditar && (
-            <Botao icone={<FolderPlus className="size-4" aria-hidden />} onClick={() => conectarPasta(true)}>
-              Criar nova pasta de dados (pasta vazia)
-            </Botao>
+            <>
+              <Botao
+                variante="primario"
+                icone={<FolderOpen className="size-4" aria-hidden />}
+                onClick={async () => {
+                  if (!tentouSalva) {
+                    setTentouSalva(true)
+                    if (await reconectarPastaSalva()) return
+                  }
+                  await conectarPasta()
+                }}
+              >
+                Conectar à pasta {NOME_PASTA_DADOS}
+              </Botao>
+              <p className="mb-2 text-xs text-texto-2">
+                Pasta do SharePoint da gerência, sincronizada no seu computador (no SharePoint: <strong>Sincronizar</strong>). Outras pastas não são aceitas.
+              </p>
+            </>
           )}
           <Botao icone={<FileArchive className="size-4" aria-hidden />} onClick={() => arquivoRef.current?.click()}>
             Abrir backup para consulta (.zip)
@@ -113,6 +127,7 @@ export function TelaConectar() {
             type="file"
             accept=".zip"
             className="hidden"
+            aria-label="Arquivo de backup (.zip)"
             onChange={(e) => {
               const f = e.target.files?.[0]
               if (f) void abrirBackupConsulta(f)
