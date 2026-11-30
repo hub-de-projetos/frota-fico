@@ -5,6 +5,7 @@ import type { StorageAdapter } from '../lib/armazenamento/adapter'
 import { BaseDados, mensagemDeErro } from '../lib/dados/base'
 import { adapterDeBackup, backupDiario } from '../lib/dados/backup'
 import type { Usuario } from '../lib/esquemas'
+import { avaliarPasta, erroPastaErrada, nomeDaPastaConfere } from '../lib/dados/pasta-oficial'
 
 export type ModoBase = 'pasta' | 'demonstracao' | 'consulta'
 
@@ -17,7 +18,12 @@ interface EstadoSessao {
   progresso: string
   erro: string | null
   versao: number
-  conectarPasta: (criarNova: boolean) => Promise<void>
+  /** pasta FROTA-FICO-DADOS vazia escolhida, aguardando o usuário confirmar a preparação */
+  pastaParaPreparar: FileSystemDirectoryHandle | null
+  /** abre o seletor; aceita só a pasta FROTA-FICO-DADOS (abre a base ou pede para prepará-la se estiver vazia) */
+  conectarPasta: () => Promise<void>
+  confirmarPreparo: () => Promise<void>
+  cancelarPreparo: () => void
   /** Ao abrir/recarregar a página: reabre a última pasta (se a permissão continua dada) ou a demonstração. */
   retomarSessao: () => Promise<void>
   reconectarPastaSalva: () => Promise<boolean>
@@ -61,14 +67,13 @@ export const useSessao = create<EstadoSessao>((setState, getState) => {
     setState({ carregando: true, erro: null, progresso: 'Abrindo a pasta…' })
     try {
       let base: BaseDados
+      if (modo === 'pasta' && !nomeDaPastaConfere(nome)) throw new Error(erroPastaErrada(nome))
       if (criarNova) {
-        if (await BaseDados.eBaseValida(adapter)) throw new Error('Esta pasta já contém uma base. Use "Conectar pasta existente".')
-        const conteudo = await adapter.listar('')
-        if (conteudo.some((e) => !e.nome.startsWith('.'))) throw new Error('Escolha uma pasta vazia para criar uma base nova.')
+        if ((await avaliarPasta(adapter, nome)) !== 'preparar') throw new Error('Esta pasta já contém a base do sistema.')
         base = await BaseDados.criarNova(adapter, nome)
       } else {
         if (!(await BaseDados.eBaseValida(adapter))) {
-          throw new Error('Esta pasta não é uma base do sistema. Escolha a pasta FROTA-FICO-DADOS ou crie uma base nova.')
+          throw new Error('Esta pasta não contém a base do sistema. Escolha a pasta FROTA-FICO-DADOS sincronizada do SharePoint.')
         }
         base = new BaseDados(adapter)
         await base.carregar((feito, total, etapa) => setState({ progresso: `${etapa} (${feito}/${total})` }))
@@ -100,19 +105,43 @@ export const useSessao = create<EstadoSessao>((setState, getState) => {
     erro: null,
     versao: 0,
 
-    async conectarPasta(criarNova) {
+    pastaParaPreparar: null,
+
+    async conectarPasta() {
       if (!suportaPasta()) {
         setState({ erro: 'Este navegador não permite editar pastas. Use Chrome ou Edge no computador.' })
         return
       }
+      setState({ erro: null, pastaParaPreparar: null })
       try {
         const handle = await window.showDirectoryPicker({ mode: 'readwrite', id: 'frota-fico' })
+        const situacao = await avaliarPasta(new HandleAdapter(handle, handle.name), handle.name)
+        if (situacao === 'preparar') {
+          setState({ pastaParaPreparar: handle })
+          return
+        }
         await set(CHAVE_HANDLE, handle)
-        await abrir(new HandleAdapter(handle, handle.name), 'pasta', handle.name, criarNova)
+        await abrir(new HandleAdapter(handle, handle.name), 'pasta', handle.name, false)
       } catch (erro) {
         if (erro instanceof DOMException && erro.name === 'AbortError') return
         setState({ erro: mensagemDeErro(erro) })
       }
+    },
+
+    async confirmarPreparo() {
+      const handle = getState().pastaParaPreparar
+      if (!handle) return
+      setState({ pastaParaPreparar: null })
+      try {
+        await set(CHAVE_HANDLE, handle)
+        await abrir(new HandleAdapter(handle, handle.name), 'pasta', handle.name, true)
+      } catch (erro) {
+        setState({ erro: mensagemDeErro(erro) })
+      }
+    },
+
+    cancelarPreparo() {
+      setState({ pastaParaPreparar: null })
     },
 
     async retomarSessao() {
@@ -144,6 +173,11 @@ export const useSessao = create<EstadoSessao>((setState, getState) => {
       try {
         const handle = await get<FileSystemDirectoryHandle>(CHAVE_HANDLE)
         if (!handle) return false
+        // pasta lembrada de antes da regra da pasta única: esquece e pede para escolher de novo
+        if (!nomeDaPastaConfere(handle.name)) {
+          await del(CHAVE_HANDLE)
+          return false
+        }
         let permissao = await handle.queryPermission({ mode: 'readwrite' })
         if (permissao !== 'granted') permissao = await handle.requestPermission({ mode: 'readwrite' })
         if (permissao !== 'granted') return false
