@@ -15,7 +15,8 @@ test('tela inicial: sem suporte a pastas mostra o aviso de Chrome/Edge', async (
   await page.goto('./')
   await expect(page.getByText(/Para editar use/)).toBeVisible()
   await expect(page.getByRole('button', { name: /Abrir backup para consulta/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: /Conectar pasta/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Conectar à pasta/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Criar nova pasta/ })).toHaveCount(0)
 })
 
 test('todas as rotas abrem no build de produção, F5 funciona, sem erros no console e sem violações de acessibilidade (claro e escuro)', async ({ page }) => {
@@ -252,5 +253,46 @@ test('KM: correção manual, planilha modelo, importação que respeita a corre�
   await page.getByRole('tab', { name: 'Histórico' }).click()
   await expect(page.locator('main ol').getByText('Ajuste do rastreador definido').first()).toBeVisible()
   await expect(page.locator('main ol').getByText('KM corrigido manualmente').first()).toBeVisible()
+  expect(erros).toEqual([])
+})
+
+test('pasta única: recusa outra pasta, prepara a FROTA-FICO-DADOS vazia uma vez e depois só abre', async ({ page }) => {
+  test.setTimeout(120_000)
+  const erros = vigiarConsole(page)
+  // o seletor de pastas do Windows é simulado: devolve uma pasta do armazenamento do navegador com o nome pedido
+  await page.addInitScript(() => {
+    const w = window as unknown as { __pastaEscolhida: string; showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }
+    w.__pastaEscolhida = 'GFF'
+    w.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(w.__pastaEscolhida, { create: true })
+  })
+  await page.goto('./')
+  await expect(page.getByRole('button', { name: /Criar nova pasta/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Abrir backup para consulta/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Modo demonstração/ })).toBeVisible()
+
+  // 1. outra pasta: recusada
+  await page.getByRole('button', { name: 'Conectar à pasta FROTA-FICO-DADOS' }).click()
+  await expect(page.getByText('A pasta escolhida é “GFF”. Escolha a pasta FROTA-FICO-DADOS, sincronizada do SharePoint da gerência.')).toBeVisible()
+
+  // 2. FROTA-FICO-DADOS vazia: pede confirmação e prepara
+  await page.evaluate(() => ((window as unknown as { __pastaEscolhida: string }).__pastaEscolhida = 'FROTA-FICO-DADOS'))
+  await page.getByRole('button', { name: 'Conectar à pasta FROTA-FICO-DADOS' }).click()
+  await expect(page.getByRole('heading', { name: 'Preparar a pasta FROTA-FICO-DADOS?' })).toBeVisible()
+  await semViolacoesAxe(page, 'confirmar preparo')
+  await page.getByRole('button', { name: 'Preparar pasta' }).click()
+  await expect(page.getByRole('heading', { name: 'Quem é você?' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('Base nova: você será o primeiro administrador.')).toBeVisible()
+  await page.getByLabel(/Seu nome/).fill('Pessoa Teste')
+  await page.getByRole('button', { name: 'Continuar' }).click()
+  await expect(page.getByText('Nenhum veículo cadastrado ainda')).toBeVisible({ timeout: 30_000 })
+
+  // 3. sai e conecta de novo: já tem base, abre direto (sem perguntar de novo)
+  await page.getByRole('button', { name: /Pessoa Teste/ }).click()
+  await page.getByRole('menuitem', { name: /Desconectar pasta/ }).click()
+  await page.getByRole('button', { name: 'Conectar à pasta FROTA-FICO-DADOS' }).click()
+  await expect(page.getByRole('heading', { name: 'Preparar a pasta FROTA-FICO-DADOS?' })).toHaveCount(0)
+  // usuário lembrado nesta base: vai direto ao painel, sem perguntar o nome de novo
+  await expect(page.getByText('Nenhum veículo cadastrado ainda')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: /Pessoa Teste/ })).toBeVisible()
   expect(erros).toEqual([])
 })
